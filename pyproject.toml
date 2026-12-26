@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "modelbreaker"
-version = "0.1.0"
-description = "Offline scanner for AI model files. No AI, no tokens, no uploads."
+version = "0.2.0"
+description = "Tests AI model files and running models on your own computer. No AI, no paid tokens."
 license = "MIT"
 license-files = ["LICENSE"]
 requires-python = ">=3.10"
@@ -13,7 +13,8 @@ dependencies = ["jinja2", "numpy"]
 
 [project.optional-dependencies]
 hdf5 = ["h5py"]
-test = ["pytest", "gguf", "onnx", "h5py"]
+quant = ["gguf"]
+test = ["pytest", "gguf", "onnx", "h5py", "picklescan"]
 
 [project.scripts]
 modelbreaker = "modelbreaker.cli:main"

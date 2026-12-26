@@ -22,7 +22,7 @@ jobs:
       # Ubuntu 24.04 blocks bubblewrap for normal users unless this is off
       - run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq bubblewrap
+          sudo apt-get install -y -qq bubblewrap strace
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           bwrap --unshare-all --ro-bind / / true
       - run: pip install torch --index-url https://download.pytorch.org/whl/cpu

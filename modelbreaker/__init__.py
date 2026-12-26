@@ -1,1 +1,1 @@
-"""Offline scanner for AI model files. No AI, no tokens, no uploads."""
+"""Tests AI model files and running models on your own computer."""

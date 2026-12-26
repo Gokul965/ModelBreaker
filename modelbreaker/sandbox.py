@@ -4,6 +4,7 @@ No network, no home folder, read-only system, wiped afterwards. Refuses to run w
 """
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -102,7 +103,45 @@ def scan(rep):
                 rep.add("critical", "Caught in the sandbox: " + ("blocked an action" if k == "blocked" else "ran code"), w, label)
 
 
-def load_test(rep, path, command):
+def fuzz(rep, path, command, n=100, seed=0):
+    """Damage the header of copies of this file and see whether the engine crashes. This tests the engine, not the file."""
+    import random
+    size = os.path.getsize(path)
+    if size > 256 << 20:
+        rep.skip("Engine fuzzing needs a file under 256 MB. Any small model in the same format will do")
+        return
+    data, rnd, crashes = Path(path).read_bytes(), random.Random(seed), []
+    span = min(len(data), 1 << 16)
+    edges = [0, 1, 0x7F, 0x80, 0xFF]
+    with tempfile.TemporaryDirectory() as d:
+        f = Path(d, "case" + Path(path).suffix)
+        for i in range(n):
+            b = bytearray(data)
+            for _ in range(rnd.randint(1, 4)):
+                at = rnd.randrange(4, span)
+                if rnd.random() < 0.5:
+                    b[at] = rnd.choice(edges)
+                else:
+                    b[at:at + 8] = rnd.choice([b"\xff" * 8, b"\0" * 8, (1 << 62).to_bytes(8, "little"), (1 << 31).to_bytes(8, "little"), rnd.randbytes(8)])
+            if rnd.random() < 0.15:
+                b = b[:rnd.randrange(8, len(b))]
+            f.write_bytes(b)
+            probe = type(rep)(str(f))
+            load_test(probe, str(f), command, quiet=True)
+            if any("crashed" in x["title"] for x in probe.findings):
+                crashes.append((i, probe.findings[0]["detail"]))
+            elif probe.skipped:
+                rep.skip("Engine fuzzing: " + probe.skipped[0])
+                return
+    if crashes:
+        hard = [c for c in crashes if not re.match(r"Exit (-6|134)\b", c[1])]
+        i, why = (hard or crashes)[0]
+        rep.add("high" if hard else "medium", "The engine crashes on damaged files" if hard else "The engine aborts on damaged files",
+                f"{len(hard)} memory crashes and {len(crashes) - len(hard)} deliberate aborts in {n} copies (seed {seed}, see case {i}). {why}", command.split()[0])
+    rep.done.append(f"Engine fuzzing: {n} damaged copies, seed {seed}")
+
+
+def load_test(rep, path, command, quiet=False):
     """Load the file with a real engine inside the sandbox and watch for crashes. {} in the command becomes the model path."""
     import shlex
     bw = available()
@@ -125,17 +164,33 @@ def load_test(rep, path, command):
             cmd += ["--ro-bind", p, p]
     if not exe.startswith("/usr/"):
         cmd += ["--ro-bind", os.path.dirname(exe), os.path.dirname(exe)]
-    cmd += ["--ro-bind", path, inside, "--chdir", "/tmp", "--setenv", "LD_LIBRARY_PATH", os.path.dirname(exe), *args]
+    cmd += ["--ro-bind", path, inside, "--chdir", "/tmp", "--setenv", "LD_LIBRARY_PATH", os.path.dirname(exe)]
+    tracer = None if quiet else shutil.which("strace")
+    cmd += ([os.path.realpath(tracer), "-f", "-qq", "-e", "trace=connect,execve,sendto", "-e", "signal=none"] if tracer and tracer.startswith("/usr/") else []) + args
     with tempfile.TemporaryFile() as log:
         try:
-            code = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=log, stderr=log, timeout=600).returncode
+            code = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=log, stderr=log, timeout=20 if quiet else 600).returncode
         except subprocess.TimeoutExpired:
+            if quiet:
+                return
             rep.skip("Loader did not finish in 10 minutes")
             return
-        log.seek(max(0, log.tell() - 2000))
-        tail = log.read().decode("utf-8", "replace")[-300:]
+        log.seek(0)
+        text = log.read(64 << 20).decode("utf-8", "replace")
+        calls = [x for x in text.splitlines() if re.match(r"(\[pid +\d+\] )?(connect|execve|sendto)\(", x)]
+        tail = "\n".join(x for x in text[-4000:].splitlines() if x not in calls)[-300:]
+    if tracer and not quiet:
+        net = [x for x in calls if re.search(r"AF_INET6?", x) and "AF_NETLINK" not in x]
+        runs = [x for x in calls if "execve(" in x and "ENOENT" not in x][1:]
+        if net:
+            rep.add("high", "The engine tried to reach the network while loading", net[0], args[0])
+        if runs:
+            rep.add("high", "The engine started another program while loading", runs[0], args[0])
+        rep.done.append("Watched for network use and new programs during loading")
+    elif not quiet:
+        rep.add("info", "Install strace to watch what the engine does while loading", "")
     if code < 0 or code in (132, 134, 135, 136, 139):  # killed by a signal: illegal instruction, abort, bus, float, segfault
         rep.add("high", "Loader crashed on this file", f"Exit {code}. {tail}", args[0])
-    elif code:
+    elif code and not quiet:
         rep.add("medium", "Loader refused this file", f"Exit {code}. {tail}", args[0])
     rep.done.append(f"Loaded with {clean(os.path.basename(exe), 60)} in the sandbox, exit {code}")

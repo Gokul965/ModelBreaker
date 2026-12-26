@@ -7,6 +7,7 @@ import re
 import struct
 import tarfile
 import zipfile
+import zlib
 from pathlib import Path
 
 from .core import SUSPICIOUS, clean, executables, stream_pass
@@ -141,6 +142,8 @@ def gguf(path, m, rep):
     for k in dup:
         rep.add("high", "Duplicate metadata key", "Different tools may read different values.", k)
     arch = str(kv.get("general.architecture", ""))
+    if kv.get("general.type") == "adapter":
+        rep.add("low", "This is an adapter, not a full model", f"Base: {kv.get('general.base_model.0.name', 'not stated')}. Test the base with and without it.", "general.type")
     for k, v in kv.items():
         if k.startswith("tokenizer.chat_template"):
             if isinstance(v, str):
@@ -221,6 +224,69 @@ def safetensors(path, m, rep):
     layout(rep, m, spans, start, len(m))
 
 
+def numpy_file(data, rep, name):
+    """NumPy files hold either plain numbers or a pickle."""
+    try:
+        major = data[6]
+        n = struct.unpack_from("<H" if major == 1 else "<I", data, 8)[0]
+        start = (10 if major == 1 else 12) + n
+        head = ast.literal_eval(bytes(data[start - n:start]).decode("latin1").strip())
+    except (ValueError, SyntaxError, struct.error, IndexError) as e:
+        rep.add("high", "Malformed NumPy file", type(e).__name__, name)
+        return
+    if "O" in str(head.get("descr")):
+        rep.add("medium", "NumPy file contains a pickle", "It runs if allow_pickle is on.", name)
+        pickles.scan(data[start:], rep, name, sure=True)
+    rep.done.append(f"NumPy header: {clean(str(head.get('shape')), 60)}")
+
+
+PACKED = {b"\x1f\x8b": "gzip", b"BZh": "bz2", b"\xfd7zXZ": "lzma", b"\x78\x01": "zlib", b"\x78\x9c": "zlib", b"\x78\xda": "zlib", b"\x5d\x00\x00": "lzma"}
+
+
+def packed(head):
+    return next((v for k, v in PACKED.items() if head.startswith(k)), None)
+
+
+def unpack(kind, f):
+    """Decompress with a size limit."""
+    import bz2
+    import gzip
+    import lzma
+    if kind == "zlib":
+        d, out = zlib.decompressobj(), b""
+        while (b := f.read(1 << 20)) and len(out) <= MAX_ENTRY:
+            out += d.decompress(b, MAX_ENTRY)
+        return out
+    return {"gzip": gzip.open, "bz2": bz2.open, "lzma": lzma.open}[kind](f).read(MAX_ENTRY + 1)
+
+
+def tokenizer(d, rep, name):
+    """A changed tokenizer can swap words before the model sees them."""
+    def rules(x):
+        if isinstance(x, dict):
+            if x.get("type") == "Replace":
+                yield x
+            for v in x.values():
+                yield from rules(v)
+        elif isinstance(x, list):
+            for v in x:
+                yield from rules(v)
+    for part in ("normalizer", "pre_tokenizer", "decoder", "post_processor"):
+        for r in rules(d.get(part)):
+            pat = r.get("pattern")
+            pat = str(next(iter(pat.values()), "")) if isinstance(pat, dict) else str(pat)
+            if re.search(r"\w{2}", pat) and not re.search(r"<0x|\\", pat) or re.search(r"\w{3}", str(r.get("content", ""))):
+                rep.add("high", "Tokenizer replaces words", f"{pat!r} becomes {r.get('content')!r}", f"{name} {part}")
+    vocab = (d.get("model") or {}).get("vocab")
+    if isinstance(vocab, dict) and len(set(vocab.values())) != len(vocab):
+        rep.add("high", "Two tokens share one number", "Different words reach the model as the same input.", name)
+    for t in d.get("added_tokens") or []:
+        text = str(t.get("content", ""))
+        if SUSPICIOUS.search(text) or len(text.split()) > 4:
+            rep.add("high", "Tokenizer has a sentence as one token", text, name)
+    rep.done.append("Tokenizer: replacements, shared numbers, added tokens")
+
+
 def is_pickle(b, name=""):
     return (b[:1] == b"\x80" and b[1:2] in (b"\1", b"\2", b"\3", b"\4", b"\5")) or name.lower().endswith((".pkl", ".pickle"))
 
@@ -237,6 +303,8 @@ def inner(rep, name, data, depth):
             archive(io.BytesIO(data), rep, name + "!", depth + 1)
     elif is_pickle(data[:2], name):
         pickles.scan(data, rep, name, sure=name.lower().endswith((".pkl", ".pickle")))
+    elif data[:6] == b"\x93NUMPY":
+        numpy_file(data, rep, name)
     elif data[:8] == b"\x89HDF\r\n\x1a\n":
         import tempfile
         with tempfile.NamedTemporaryFile(suffix=".h5") as t:
@@ -273,7 +341,6 @@ def archive(src, rep, prefix="", depth=0):
         except Exception as e:
             rep.add("high", "Archive entry cannot be read", f"{type(e).__name__}: {e}", name)
             continue
-        import zlib
         if len(data) > MAX_ENTRY:
             rep.skip(f"{clean(name, 80)}: only the first {MAX_ENTRY >> 20} MB was scanned")
         elif zlib.crc32(data) != i.CRC:
@@ -294,6 +361,18 @@ def small(name, data, rep):
             rep.add("low", "Broken JSON", str(e), name)
             return
         if isinstance(d, dict):
+            if base == "tokenizer.json":
+                tokenizer(d, rep, name)
+            if base == "adapter_config.json":
+                b = d.get("base_model_name_or_path")
+                rep.add("info" if d.get("revision") else "low", "Adapter for a base model", f"{b}, revision {d.get('revision') or 'not pinned'}. Test the base with and without it.", name)
+                if d.get("modules_to_save") or d.get("trainable_token_indices"):
+                    rep.add("medium", "Adapter replaces whole layers or tokens", f"{d.get('modules_to_save') or d.get('trainable_token_indices')}", name)
+            if base == "generation_config.json" and (x := {k: d[k] for k in ("forced_decoder_ids", "suppress_tokens", "bad_words_ids", "sequence_bias", "forced_bos_token_id") if d.get(k)}):
+                rep.add("low", "Generation settings force or block words", json.dumps(x), name)
+            for k in ("system_prompt", "default_system_prompt", "system_message"):
+                if isinstance(d.get(k), str) and d[k].strip():
+                    rep.add("medium", "Config sets a system prompt", d[k], name)
             if d.get("auto_map"):
                 rep.add("high", "Config points to custom code", json.dumps(d["auto_map"]), name)
             t = d.get("chat_template")
@@ -355,6 +434,30 @@ def scan(path, rep):
             elif ext in (".pb", ".pbtxt"):
                 rep.kind = "TensorFlow graph"
                 formats.tensorflow(m, rep)
+            elif head[:6] == b"\x93NUMPY":
+                rep.kind = "NumPy"
+                numpy_file(m[:MAX_ENTRY], rep, path.name)
+            elif head[:4] in (b"7z\xbc\xaf", b"Rar!"):
+                rep.kind = "7z or RAR archive"
+                rep.add("high", "Packed in a format scanners cannot read", "This has been used to get past scanners. Unpack it on an isolated machine and scan the contents.", path.name)
+                rep.skip("Archive contents were not read")
+            elif packed(head):
+                rep.kind = f"Compressed ({packed(head)})"
+                with open(path, "rb") as g:
+                    data = unpack(packed(head), g)
+                if len(data) > MAX_ENTRY:
+                    rep.skip(f"Only the first {MAX_ENTRY >> 20} MB after unpacking was scanned")
+                rep.done.append(f"Unpacked {len(data):,} bytes")
+                before = len(rep.pickles)
+                if data[:2] == b"\x80" or not data[:1].isalnum():
+                    inner(rep, path.name + "!", data, 0)
+                if len(rep.pickles) == before and tarfile.is_tarfile(__import__("io").BytesIO(data)):
+                    with tarfile.open(fileobj=__import__("io").BytesIO(data)) as t:
+                        for i in t:
+                            if i.isfile():
+                                inner(rep, i.name, t.extractfile(i).read(MAX_ENTRY), 0)
+                elif len(rep.pickles) == before and not pickles.scan(data, rep, path.name + "!", sure=False):
+                    rep.skip("The unpacked content is not a known format")
             elif tarfile.is_tarfile(path):
                 rep.kind = "TAR"
                 with tarfile.open(path) as t:
@@ -374,6 +477,6 @@ def scan(path, rep):
             want = {".gguf": "GGUF", ".safetensors": "safetensors"}.get(ext)
             if want and rep.kind != want:
                 rep.add("high", "Extension does not match the content", f"named {ext}, contains {rep.kind}", path.name)
-        except (Bad, struct.error, ValueError, KeyError, TypeError, OverflowError, RecursionError, MemoryError, AttributeError) as e:
+        except (Bad, struct.error, ValueError, KeyError, TypeError, OverflowError, RecursionError, MemoryError, AttributeError, OSError, EOFError, zlib.error) as e:
             rep.add("high", "Malformed file", f"{type(e).__name__}: {e}. It may be broken or built to attack a loader.", path.name)
             rep.skip("Parsing stopped early")

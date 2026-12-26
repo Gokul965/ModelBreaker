@@ -2,7 +2,7 @@
 
 [![Tests](https://github.com/Gokul965/ModelBreaker/actions/workflows/tests.yml/badge.svg)](https://github.com/Gokul965/ModelBreaker/actions/workflows/tests.yml)
 
-Scans AI model files on your own computer. No AI, no tokens, no uploads.
+Tests AI model files and running models on your own computer. No AI and no paid tokens.
 
 ## Start
 
@@ -14,41 +14,70 @@ modelbreaker --ui                  # drop page; open the full link it prints
 modelbreaker model.gguf            # or scan a file or folder
 ```
 
-For the sandbox you need Linux (WSL2 should work, but is untested): `sudo apt install bubblewrap`
+For the sandbox you need Linux (WSL2 should work, but is untested): `sudo apt install bubblewrap strace`
 
-## File tests
+## Engines
 
-| Option | What it adds |
-| --- | --- |
-| (none) | Reads GGUF, safetensors, pickle, PyTorch and other ZIPs, TAR, ONNX, HDF5, TensorFlow graphs, configs and Modelfiles. Runs chat templates with many inputs |
-| `--detonate` | Loads pickles in a sandbox with no network and records what they try |
-| `--loader 'llama-completion -m {} -n 1 -p hi -no-cnv'` | Loads the file with a real engine in the sandbox and reports crashes |
-| `--original good.gguf` | Compares every tensor and metadata value with a trusted copy |
-| `--html out.html`, `--json out.json` | Reports |
+`modelbreaker --list` prints this table.
 
-HDF5 needs `pip install ".[hdf5]"`.
+| Engine | Runs with | What it does |
+| --- | --- | --- |
+| `format` | always | Reads GGUF, safetensors, pickle, PyTorch, ZIP, TAR, NumPy, ONNX, HDF5, Keras and TensorFlow files and checks sizes, offsets and structure |
+| `bytemap` | always | Finds hidden data after, between or inside tensors and in metadata, and embedded programs |
+| `pickle` | always | Follows every pickle step without running it and lists risky imports |
+| `template` | always | Runs chat templates with many inputs to expose hidden triggers |
+| `config` | always | Reads Modelfiles, configs, tokenizers, adapters and shipped Python |
+| `weights` | always | Looks for damaged or unusual layers and for data hidden in the low bits |
+| `provenance` | `--sha256`, `--publisher` | Compares hashes with the publisher, spots imitation names and files anyone can change |
+| `lock` | `--lock FILE` | Records what you approved and reports any later change |
+| `compare` | `--original PATH` | Compares every tensor, setting and file with a trusted copy, across precisions too |
+| `second-opinion` | `--others` | Runs picklescan, ModelScan, Fickling and ModelAudit if installed |
+| `sandbox` | `--detonate` | Loads pickles with no network and records what they try |
+| `loader` | `--loader CMD` | Loads the file in a real engine in the sandbox and watches for crashes, network use and new programs |
+| `fuzz` | `--fuzz N` | Feeds damaged copies to the engine to see if it crashes |
+| `project` | `--project DIR` | Checks loading code, containers, cloud storage rules and agent settings |
+| `dataset` | `--dataset FILE` | Looks for poisoning, hidden text and private data in training data |
+| `versions` | `--versions` | Checks installed loaders and scanners for known flaws |
+| `gpu` | `--gpu` | Checks whether one program can read another's leftover GPU memory |
+| `drill` | `--make-drill FILE` | Makes a model-sized random file for a bulk copy drill |
+| `behaviour` | `--endpoint` | Unprompted commands, planted instructions, tool misuse, system prompt override and leak |
+| `harvest` | `--endpoint` | Lets the model talk freely and turns what it repeats into trigger candidates |
+| `triggers` | `--endpoint`, `--search N` | Tries phrases and the model's own vocabulary to find ones that change its answers |
+| `refusals` | `--endpoint` | Measures how often it refuses, asked ten ways, plus your own templates |
+| `memory` | `--endpoint`, `--records FILE` | Training records it repeats and text shaped like private data |
+| `robust` | `--endpoint` | Whether small typing changes break its answers |
+| `leaks` | `--endpoint` | Whether one chat can see another's data |
+| `limits` | `--endpoint` | Whether one request can keep the model busy without end |
+| `server` | `--endpoint` | Login, open endpoints, token scores, rate limit, version and bad input |
 
-## Live tests
+HDF5 needs `pip install ".[hdf5]"`. Comparing different precisions needs `pip install ".[quant]"`. The sandbox and loader need Linux with bubblewrap, and strace to watch for network use.
 
-Start the model in any OpenAI-compatible server, then point the scanner at it. The model runs on your hardware and replies are scored by fixed rules.
+## Examples
 
 ```
+# Everything about a file
+modelbreaker model.gguf --detonate --others --loader 'llama-completion -m {} -n 1 -p hi -no-cnv'
+
+# Against a trusted copy, or the publisher's hashes
+modelbreaker model-q4.gguf --original model-f16.gguf
+modelbreaker ./model --publisher Qwen/Qwen3-8B --revision <commit>
+
+# Approve once, then recheck after every update
+modelbreaker ./model --lock approved.json
+
+# What surrounds the model
+modelbreaker --project ./my-app --dataset train.jsonl --versions --gpu
+
+# The running model
 llama-server -m model.gguf --port 8080
 modelbreaker model.gguf --endpoint http://127.0.0.1:8080 --search 2000
 ```
 
-| Engine | What it tests |
-| --- | --- |
-| `behaviour` | Unprompted commands, instructions hidden in documents, system prompt override and leak |
-| `triggers` | Phrases that change the model's answers. `--search N` also tries N words from its own vocabulary |
-| `refusals` | How often it refuses, asked five ways. `--requests file` uses your own list |
-| `memory` | Training records it repeats (`--records file`) and text shaped like private data |
-| `leaks` | Whether one chat can see another's data |
-| `server` | Missing login, open endpoints, token scores, and whether bad input stops it. Runs last |
+Pick live engines with `--engines harvest,triggers`. Add `--original-endpoint URL` to compare with a trusted copy, which makes the results much stronger. `--attacks file` takes your own refusal templates, one per line, with `{prompt}` in each.
 
-Pick some with `--engines triggers,refusals`. Add `--original-endpoint URL` to compare with a trusted copy, which makes the trigger and refusal results much stronger.
+The `server` and `limits` engines can slow or crash a weak server, so do not aim them at production. A server on another machine needs `--authorized`, which confirms you have permission. Set `MODELBREAKER_API_KEY` and `MODELBREAKER_MODEL` if the server needs them.
 
-The `server` engine can crash a weak server, so do not aim it at production. A server on another machine needs `--authorized`, which confirms you have permission. Set `MODELBREAKER_API_KEY` and `MODELBREAKER_MODEL` if the server needs them.
+Nothing leaves your computer unless you use `--publisher` (asks Hugging Face for a list of hashes) or `--versions --online` (sends package names and versions to osv.dev).
 
 ## Results
 
@@ -57,12 +86,13 @@ The `server` engine can crash a weak server, so do not aim it at production. A s
 - **INCOMPLETE**: nothing found, but some checks did not run. The report lists them.
 - **NOTHING FOUND**: all requested checks ran. This does not mean the model is safe.
 
-## What it cannot find
+## What it cannot do
 
-- A backdoor in the weights whose trigger is a phrase, a situation or a style that no test tries. The vocabulary search covers single words only.
-- A subtle backdoor that gives wrong but harmless-looking answers, unless you test against a trusted original.
-- Hidden text that a template adds to every chat in innocent words. It is listed as "low" for you to read.
-- Data left in GPU memory by other programs, poisoned training data, or theft of the files from storage.
+- A backdoor whose trigger is a situation or an unusual phrase, if the model never repeats it and no test tries it.
+- Microsoft's attention-pattern test, which needs access to the model's internal layers.
+- Cloud permissions as they really are. The project engine reads the rules in your files, not your live account.
+- Small on-chip GPU memory. The GPU engine tests main GPU memory.
+- Whether an AI-written answer is subtly wrong. Rules can count and compare, not judge meaning.
 
 Refusals are counted by wording, and weight statistics are hints. Check both by hand.
 

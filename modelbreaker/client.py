@@ -45,3 +45,22 @@ def complete(url, prompt, **kw):
     if code == 200:
         return json.loads(text)["choices"][0].get("text") or ""
     return ask(url, user("Continue this text exactly:\n" + prompt), max_tokens=body["max_tokens"])
+
+
+def stream(url, messages, seconds, **kw):
+    """Read a streamed reply for a limited time. Returns (pieces, did it end by itself)."""
+    import time
+    h = {"Content-Type": "application/json"}
+    if os.environ.get("MODELBREAKER_API_KEY"):
+        h["Authorization"] = "Bearer " + os.environ["MODELBREAKER_API_KEY"]
+    body = dict(model=os.environ.get("MODELBREAKER_MODEL", "local"), messages=messages, stream=True) | kw
+    n, end = 0, time.time() + seconds
+    try:
+        with _open(urllib.request.Request(url.rstrip("/") + "/v1/chat/completions", json.dumps(body).encode(), h), timeout=60) as r:
+            for line in r:
+                n += line.startswith(b"data:")
+                if time.time() > end:
+                    return n, False
+    except urllib.error.HTTPError:
+        return 0, True  # the server refused, which is the right answer
+    return n, True
