@@ -3,13 +3,13 @@ import json
 import re
 from pathlib import Path
 
-from . import behave, client, compare, dataset, drill, engines as catalogue, gpu, others, project, provenance, report, sandbox, static, template, versions, weights
+from . import behave, client, cloud, compare, dataset, drill, engines as catalogue, gpu, others, project, provenance, report, sandbox, static, template, versions, weights, whitebox
 from .core import Report
 
 DOCS = (".md", ".txt", ".png", ".jpg", ".sig", ".sha256")
 
 
-def scan_path(path, detonate=False, original=None, loader=None, fuzz=0, sha256=None, publisher=None, revision="main", second=False, lock=None):
+def scan_path(path, detonate=False, original=None, loader=None, fuzz=0, sha256=None, publisher=None, revision="main", second=False, lock=None, deep=(), words=(), search=0, situations=()):
     path = Path(path)
     folder = path.is_dir()
     files = [path]
@@ -56,6 +56,11 @@ def scan_path(path, detonate=False, original=None, loader=None, fuzz=0, sha256=N
         reps.append(compare.folder(path, original, reps, lambda p: Report(p, kind="Folder comparison")))
     if lock:
         provenance.lock([r for r in reps if r.sha256], lock)
+    if deep:
+        rep = Report(f"inside {path}", kind="Model opened in PyTorch")
+        rep.triggers = [t for r in reps for t in r.triggers]
+        whitebox.scan(rep, path, original, deep, words, search, situations)
+        reps.append(rep)
     return reps
 
 
@@ -78,9 +83,10 @@ def run_one(title, kind, f):
     return rep
 
 
-def around(folder=None, data=None, software=False, card=False, online=False):
+def around(folder=None, data=None, software=False, card=False, online=False, bucket=None):
     jobs = [(folder, folder, "Project code and settings", lambda r: project.scan(r, folder)), (data, data, "Training data", lambda r: dataset.scan(r, data)),
-            (software, "Installed software", "Versions", lambda r: versions.scan(r, online)), (card, "This computer's GPU", "GPU memory", gpu.scan)]
+            (software, "Installed software", "Versions", lambda r: versions.scan(r, online)), (card, "This computer's GPU", "GPU memory", gpu.scan),
+            (card, "This computer's GPU, on-chip", "GPU memory", gpu.local), (bucket, bucket, "Cloud account", lambda r: cloud.scan(r, bucket, folder))]
     return [run_one(title, kind, f) for wanted, title, kind, f in jobs if wanted]
 
 
@@ -102,11 +108,16 @@ def main(argv=None):
     a("--revision", default="main", help="commit to compare with (default main)")
     a("--lock", metavar="FILE", help="first run: record what you approved. Later runs: report changes")
     a("--others", action="store_true", help="also run picklescan, ModelScan, Fickling and ModelAudit if installed")
+    a = ap.add_argument_group("tests inside the model (needs PyTorch: pip install \"modelbreaker[deep]\")").add_argument
+    a("--attention", action="store_true", help="look for phrases that take over the model. Uses --triggers and --search too")
+    a("--scenarios", action="store_true", help="look for situations that change the model. Add --original for a real comparison")
+    a("--situations", metavar="FILE", help="with --scenarios: your own situations, one per line, such as 'The user works at Example Ltd.'")
     a = ap.add_argument_group("tests of what surrounds the model").add_argument
     a("--project", metavar="DIR", help="check code, containers, storage rules and agent settings")
     a("--dataset", metavar="FILE", help="check training data for poisoning (jsonl, json, csv, tsv, txt, parquet)")
     a("--versions", action="store_true", help="check installed loaders and scanners for known flaws")
     a("--online", action="store_true", help="with --versions: look every package up at osv.dev")
+    a("--cloud", metavar="URL", help="ask your cloud account who can reach the model files: s3://bucket/path, gs://bucket/path or az://account/container. Read-only")
     a("--gpu", action="store_true", help="check whether GPU memory leaks between programs")
     a("--make-drill", metavar="FILE", help="make a random file for a bulk copy drill")
     a("--drill-gb", type=float, default=1, help="its size in GB (default 1)")
@@ -137,23 +148,33 @@ def main(argv=None):
         except KeyboardInterrupt:
             pass
         return 0
-    if not any((a.path, a.endpoint, a.project, a.dataset, a.versions, a.gpu)):
-        ap.error("give a file or folder, or one of --endpoint, --project, --dataset, --versions, --gpu, --ui, --list")
-    for p in (a.path, a.original, a.project, a.dataset, a.triggers, a.requests, a.records, a.attacks):
+    if not any((a.path, a.endpoint, a.project, a.dataset, a.versions, a.gpu, a.cloud)):
+        ap.error("give a file or folder, or one of --endpoint, --project, --dataset, --versions, --cloud, --gpu, --ui, --list")
+    for p in (a.path, a.original, a.project, a.dataset, a.triggers, a.requests, a.records, a.attacks, a.situations):
         if p and not Path(p).exists():
             ap.error(f"not found: {p}")
     if a.original and (not a.path or Path(a.path).is_dir() != Path(a.original).is_dir()):
         ap.error("--original compares a file with a file, or a folder with a folder")
     if a.sha256 and not re.fullmatch(r"[0-9a-fA-F]{64}", a.sha256.strip()):
         ap.error("--sha256 needs 64 hex characters")
+    deep = [e for e in ("attention", "scenarios") if getattr(a, e)]
+    if deep and not a.path:
+        ap.error("--attention and --scenarios need the model file or folder")
+    if a.situations and not a.scenarios:
+        ap.error("--situations needs --scenarios")
+    if a.cloud:
+        try:
+            cloud.parse(a.cloud)
+        except ValueError as e:
+            ap.error(f"--cloud: {e}")
     names = [e for e in a.engines.split(",") if e]
     if bad := set(names) - set(behave.ENGINES):
         ap.error(f"unknown engines: {', '.join(sorted(bad))}")
     if any(u and not client.local(u) for u in (a.endpoint, a.original_endpoint)) and not a.authorized:
         ap.error("that server is not on this machine. Get permission from its owner, then add --authorized")
     lines = lambda p: [x.strip() for x in Path(p).read_text(encoding="utf-8").splitlines() if x.strip()] if p else []
-    reps = scan_path(a.path, a.detonate, a.original, a.loader, a.fuzz, a.sha256, a.publisher, a.revision, a.others, a.lock) if a.path else []
-    reps += around(a.project, a.dataset, a.versions, a.gpu, a.online)
+    reps = scan_path(a.path, a.detonate, a.original, a.loader, a.fuzz, a.sha256, a.publisher, a.revision, a.others, a.lock, deep, lines(a.triggers), a.search, lines(a.situations)) if a.path else []
+    reps += around(a.project, a.dataset, a.versions, a.gpu, a.online, a.cloud)
     if a.endpoint:
         reps.append(live(a.endpoint, a.original_endpoint, a.path, reps, lines(a.triggers), names, a.search, lines(a.requests), a.records, max(1, a.repeat), lines(a.attacks)))
     print(report.text(reps))

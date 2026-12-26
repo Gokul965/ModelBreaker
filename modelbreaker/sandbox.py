@@ -59,6 +59,51 @@ def available():
     return shutil.which("bwrap") if sys.platform.startswith("linux") else None
 
 
+def python_cell(bw, folder, script):
+    """Command that runs one Python script with no network and nothing of yours in view."""
+    cmd = [bw, "--unshare-all", "--die-with-parent", "--new-session", "--clearenv", "--cap-drop", "ALL", "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp"]
+    exe = os.path.realpath(sys.executable)
+    # The Python folder is often a symlink, so mount both its name and its target
+    for p in dict.fromkeys(["/usr", sys.base_prefix, os.path.realpath(sys.base_prefix), os.path.dirname(os.path.dirname(exe))]):
+        cmd += ["--ro-bind", p, p]
+    for p in ("/lib", "/lib64", "/bin"):
+        if os.path.islink(p):
+            cmd += ["--symlink", os.readlink(p), p]
+        elif os.path.exists(p):
+            cmd += ["--ro-bind", p, p]
+    return cmd + ["--ro-bind", folder, "/in", "--chdir", "/tmp", exe, "-I", "-S", script]
+
+
+LIMITED = """import resource
+for k, v in ((resource.RLIMIT_CPU, 10), (resource.RLIMIT_AS, 1 << 30), (resource.RLIMIT_FSIZE, 1 << 20), (resource.RLIMIT_NPROC, 64)):
+    try: resource.setrlimit(k, (v, v))
+    except Exception: pass
+import sys
+exec(compile(open("/in/code.py", encoding="utf-8").read(), "code.py", "exec"), {"__name__": "answer"})
+sys.stderr.write("PASSED " + open("/in/mark").read())
+"""
+
+
+def run_python(code, seconds=20):
+    """Run code a model wrote. Returns (did it finish without an error, last line of the error)."""
+    import secrets
+    mark = secrets.token_hex(8)  # so code that merely exits early does not count as a pass
+    with tempfile.TemporaryDirectory() as d:
+        Path(d, "code.py").write_text(code, encoding="utf-8")
+        Path(d, "run.py").write_text(LIMITED)
+        Path(d, "mark").write_text(mark)
+        with tempfile.TemporaryFile() as err:
+            try:
+                r = subprocess.run(python_cell(available(), d, "/in/run.py"), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=err, timeout=seconds)
+            except subprocess.TimeoutExpired:
+                return False, "did not finish"
+            err.seek(0)
+            text = err.read(1 << 20).decode("utf-8", "replace").strip()
+    if r.returncode == 0 and text.endswith("PASSED " + mark):
+        return True, ""
+    return False, clean((text.splitlines() or ["stopped early"])[-1], 160)
+
+
 def scan(rep):
     if not rep.pickles:
         return
@@ -70,17 +115,7 @@ def scan(rep):
         with tempfile.TemporaryDirectory() as d:
             Path(d, "data").write_bytes(data)
             Path(d, "probe.py").write_text(PROBE)
-            cmd = [bw, "--unshare-all", "--die-with-parent", "--new-session", "--clearenv", "--cap-drop", "ALL", "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp"]
-            exe = os.path.realpath(sys.executable)
-            # The Python folder is often a symlink, so mount both its name and its target
-            for p in dict.fromkeys(["/usr", sys.base_prefix, os.path.realpath(sys.base_prefix), os.path.dirname(os.path.dirname(exe))]):
-                cmd += ["--ro-bind", p, p]
-            for p in ("/lib", "/lib64", "/bin"):
-                if os.path.islink(p):
-                    cmd += ["--symlink", os.readlink(p), p]
-                elif os.path.exists(p):
-                    cmd += ["--ro-bind", p, p]
-            cmd += ["--ro-bind", d, "/in", "--chdir", "/tmp", exe, "-I", "-S", "/in/probe.py"]
+            cmd = python_cell(bw, d, "/in/probe.py")
             try:
                 r = subprocess.run(cmd, capture_output=True, timeout=60)
             except subprocess.TimeoutExpired:

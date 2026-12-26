@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "modelbreaker"
-version = "0.2.0"
+version = "0.3.0"
 description = "Tests AI model files and running models on your own computer. No AI, no paid tokens."
 license = "MIT"
 license-files = ["LICENSE"]
@@ -14,7 +14,9 @@ dependencies = ["jinja2", "numpy"]
 [project.optional-dependencies]
 hdf5 = ["h5py"]
 quant = ["gguf"]
-test = ["pytest", "gguf", "onnx", "h5py", "picklescan"]
+deep = ["torch", "transformers", "gguf", "accelerate"]
+gpu = ["torch", "pyopencl"]
+test = ["pytest", "gguf", "onnx", "h5py", "picklescan", "torch", "transformers", "accelerate", "pyopencl[pocl]; platform_system == 'Linux'"]
 
 [project.scripts]
 modelbreaker = "modelbreaker.cli:main"
