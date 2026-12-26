@@ -1,11 +1,13 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "modelbreaker"
 version = "0.1.0"
 description = "Offline scanner for AI model files. No AI, no tokens, no uploads."
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.10"
 dependencies = ["jinja2", "numpy"]
 

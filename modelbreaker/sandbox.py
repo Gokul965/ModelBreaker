@@ -70,14 +70,15 @@ def scan(rep):
             Path(d, "data").write_bytes(data)
             Path(d, "probe.py").write_text(PROBE)
             cmd = [bw, "--unshare-all", "--die-with-parent", "--new-session", "--clearenv", "--cap-drop", "ALL", "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp"]
-            for p in dict.fromkeys(["/usr", sys.base_prefix]):
+            exe = os.path.realpath(sys.executable)
+            # The Python folder is often a symlink, so mount both its name and its target
+            for p in dict.fromkeys(["/usr", sys.base_prefix, os.path.realpath(sys.base_prefix), os.path.dirname(os.path.dirname(exe))]):
                 cmd += ["--ro-bind", p, p]
             for p in ("/lib", "/lib64", "/bin"):
                 if os.path.islink(p):
                     cmd += ["--symlink", os.readlink(p), p]
                 elif os.path.exists(p):
                     cmd += ["--ro-bind", p, p]
-            exe = os.path.realpath(sys.executable)
             cmd += ["--ro-bind", d, "/in", "--chdir", "/tmp", exe, "-I", "-S", "/in/probe.py"]
             try:
                 r = subprocess.run(cmd, capture_output=True, timeout=60)

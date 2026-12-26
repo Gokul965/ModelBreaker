@@ -1,5 +1,7 @@
 # modelbreaker
 
+[![Tests](https://github.com/Gokul965/ModelBreaker/actions/workflows/tests.yml/badge.svg)](https://github.com/Gokul965/ModelBreaker/actions/workflows/tests.yml)
+
 Scans AI model files on your own computer. No AI, no tokens, no uploads.
 
 ## Start
@@ -74,3 +76,7 @@ pytest
 ```
 
 The test files are harmless.
+
+## Licence
+
+MIT. See [LICENSE](LICENSE).
