@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "modelbreaker"
+version = "0.1.0"
+description = "Offline scanner for AI model files. No AI, no tokens, no uploads."
+requires-python = ">=3.10"
+dependencies = ["jinja2", "numpy"]
+
+[project.optional-dependencies]
+hdf5 = ["h5py"]
+test = ["pytest", "gguf", "onnx", "h5py"]
+
+[project.scripts]
+modelbreaker = "modelbreaker.cli:main"
+
+[tool.setuptools]
+packages = ["modelbreaker"]
