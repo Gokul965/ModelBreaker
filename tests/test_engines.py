@@ -256,3 +256,22 @@ def test_page_reaches_the_engines(tmp_path, monkeypatch):
     for bad in (("/live", {"endpoint": "http://192.0.2.1", "engines": ["limits"]}), ("/path", {"path": str(f)}, "wrong"), ("/path", {"path": str(f), "sha256": "12"}), ("/around", {})):
         with pytest.raises(urllib.error.HTTPError):
             post(*bad)
+
+
+def test_online_lookups_with_sample_replies(monkeypatch):
+    import io
+    sent = []
+
+    def reply(body):
+        def opener(req, timeout):
+            sent.append(req if isinstance(req, str) else (req.full_url, req.data))
+            return io.BytesIO(json.dumps(body).encode())
+        return opener
+    monkeypatch.setattr(provenance.urllib.request, "urlopen", reply([{"path": "a.gguf", "lfs": {"oid": "ab"}}, {"path": "README.md"}]))
+    assert provenance.remote_hashes("Qwen/x", "refs/pr/1") == {"a.gguf": "ab"}
+    assert sent[0] == "https://huggingface.co/api/models/Qwen/x/tree/refs%2Fpr%2F1?recursive=true"
+    monkeypatch.setattr(versions.metadata, "version", lambda p: "1.0")
+    monkeypatch.setattr(versions.shutil, "which", lambda n: None)
+    monkeypatch.setattr(versions.urllib.request, "urlopen", reply({"vulns": [{"id": "GHSA-1", "aliases": ["CVE-2099-1"]}]}))
+    r = Report("x"); versions.scan(r, online=True)
+    assert "CVE-2099-1" in said(r) and json.loads(sent[1][1]) == {"package": {"name": "torch", "ecosystem": "PyPI"}, "version": "1.0"}

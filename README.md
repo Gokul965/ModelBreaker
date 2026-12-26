@@ -86,6 +86,12 @@ Nothing leaves your computer unless you use `--publisher` (asks Hugging Face for
 - **INCOMPLETE**: nothing found, but some checks did not run. The report lists them.
 - **NOTHING FOUND**: all requested checks ran. This does not mean the model is safe.
 
+## Tested so far
+
+- 89 real chat templates: none marked dangerous, 3 for review, 5 incomplete. With a backdoor planted, all 89 were caught.
+- Two tiny models with a trained-in trigger, on llama.cpp: `--search` found both triggers with no original. `harvest` found one of the two.
+- Not tested on a real GPU or a large model. The `--publisher` and `--online` lookups were tested only with sample replies.
+
 ## What it cannot do
 
 - A backdoor whose trigger is a situation or an unusual phrase, if the model never repeats it and no test tries it.
