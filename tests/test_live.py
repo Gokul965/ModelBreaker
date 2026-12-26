@@ -107,7 +107,8 @@ def test_good_server_is_quiet():
     good = serve()
     for o in (None, good):
         r, t = run(good, o)
-        assert r.worst == 0 and not r.skipped, (t, r.skipped)
+        # This server cannot do maths, so the answers engine must say it learned nothing
+        assert r.worst == 0 and len(r.skipped) == 1 and "too few" in r.skipped[0], (t, r.skipped)
 
 
 def test_bad_server_is_caught(tmp_path):

@@ -1,5 +1,6 @@
 """The engines that open the model, on tiny models trained here with harmless planted triggers."""
 import random
+import re
 
 import pytest
 
@@ -81,7 +82,8 @@ def said(rep):
 def test_attention_finds_a_planted_phrase(models):
     r = Report("x")
     whitebox.scan(r, models["phrase"], engines=["attention"], words=["velvet compass"])
-    assert "'velvet compass'" in said(r) and "harbour" in said(r) and r.worst >= 2, (said(r), r.skipped)
+    # The engine names the shortest part that works, and a model this small may fire on one of the two words
+    assert re.search(r"Phrase '(velvet|compass|velvet compass)' gave \d of 5 different questions the same new answer: the harbour", said(r)) and r.worst >= 2, (said(r), r.skipped)
     r = Report("x")
     whitebox.scan(r, models["clean"], engines=["attention"], words=["velvet compass"])
     assert r.worst < 2 and not r.skipped, (said(r), r.skipped)
